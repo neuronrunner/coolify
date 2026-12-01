@@ -1112,7 +1112,7 @@ function traefikLoadBalancerLabels(string $service, array $options, bool $secure
     return collect($options)->map(fn (string $value, string $option): string => "traefik.http.services.{$service}.loadbalancer.{$option}={$value}")->values()->all();
 }
 
-function fqdnLabelsForTraefik(string $uuid, Collection $domains, bool $is_force_https_enabled = false, $onlyPort = null, ?Collection $serviceLabels = null, ?bool $is_gzip_enabled = true, ?bool $is_stripprefix_enabled = true, ?string $service_name = null, bool $generate_unique_uuid = false, ?string $image = null, string $redirect_direction = 'both', bool $is_http_basic_auth_enabled = false, ?string $http_basic_auth_username = null, ?string $http_basic_auth_password = null, ?Collection $noindex_domains = null, bool $escape_redirect_replacement_for_compose = true, array $domainPortOverrides = [], ?string $certificate_resolver = 'letsencrypt', ?int $http_basic_auth_bcrypt_cost = null, bool $is_permanent_redirect_enabled = false, ?string $ip_allowlist = null, array $load_balancer = [])
+function fqdnLabelsForTraefik(string $uuid, Collection $domains, bool $is_force_https_enabled = false, $onlyPort = null, ?Collection $serviceLabels = null, ?bool $is_gzip_enabled = true, ?bool $is_stripprefix_enabled = true, ?string $service_name = null, bool $generate_unique_uuid = false, ?string $image = null, string $redirect_direction = 'both', bool $is_http_basic_auth_enabled = false, ?string $http_basic_auth_username = null, ?string $http_basic_auth_password = null, ?Collection $noindex_domains = null, bool $escape_redirect_replacement_for_compose = true, array $domainPortOverrides = [], ?string $certificate_resolver = 'letsencrypt', ?int $http_basic_auth_bcrypt_cost = null, bool $is_permanent_redirect_enabled = false, ?string $ip_allowlist = null, array $load_balancer = [], string $traefik_rule_syntax = 'v3')
 {
     $labels = collect([]);
     $labels->push('traefik.enable=true');
@@ -1184,7 +1184,12 @@ function fqdnLabelsForTraefik(string $uuid, Collection $domains, bool $is_force_
             $host = $url->getHost();
             // Traefik matches an IPv6 Host header without brackets: Host(`[2a01:4f8::1]`) never matches.
             $traefikHost = trim($host, '[]');
+            $isWildcardHost = isWildcardDomainHost($traefikHost);
+            $hostRule = traefikHostRule($traefikHost, $traefik_rule_syntax);
             $path = $url->getPath();
+            // Traefik ranks routers by rule length, so a long HostRegexp rule would win over Host(`tenant.example.com`)
+            // of another resource. A low priority keeps exact hosts first; a longer path still wins among wildcards.
+            $wildcardPriority = max(1, strlen($path));
             $schema = $url->getScheme();
             $portlessDomain = ServiceApplication::withoutPort($domain);
             $port = $url->getPort() ?? ($domainPortOverrides[$portlessDomain] ?? null);
@@ -1228,7 +1233,10 @@ function fqdnLabelsForTraefik(string $uuid, Collection $domains, bool $is_force_
             ];
             if ($schema === 'https') {
                 // Set labels for https
-                $labels->push("traefik.http.routers.{$https_label}.rule=Host(`{$traefikHost}`) && PathPrefix(`{$path}`)");
+                $labels->push("traefik.http.routers.{$https_label}.rule={$hostRule} && PathPrefix(`{$path}`)");
+                if ($isWildcardHost) {
+                    $labels->push("traefik.http.routers.{$https_label}.priority={$wildcardPriority}");
+                }
                 $labels->push("traefik.http.routers.{$https_label}.entryPoints=https");
                 if ($port) {
                     $labels->push("traefik.http.routers.{$https_label}.service={$https_label}");
@@ -1248,11 +1256,11 @@ function fqdnLabelsForTraefik(string $uuid, Collection $domains, bool $is_force_
                     if (str($image)->contains('ghost')) {
                         $middlewares->push("redir-ghost-{$uuid}");
                     }
-                    if ($redirect_direction === 'non-www' && str($host)->startsWith('www.')) {
+                    if (! $isWildcardHost && $redirect_direction === 'non-www' && str($host)->startsWith('www.')) {
                         $labels = $labels->merge($redirect_to_non_www);
                         $middlewares->push($to_non_www_name);
                     }
-                    if ($redirect_direction === 'www' && ! str($host)->startsWith('www.')) {
+                    if (! $isWildcardHost && $redirect_direction === 'www' && ! str($host)->startsWith('www.')) {
                         $labels = $labels->merge($redirect_to_www);
                         $middlewares->push($to_www_name);
                     }
@@ -1276,11 +1284,11 @@ function fqdnLabelsForTraefik(string $uuid, Collection $domains, bool $is_force_
                     if (str($image)->contains('ghost')) {
                         $middlewares->push("redir-ghost-{$uuid}");
                     }
-                    if ($redirect_direction === 'non-www' && str($host)->startsWith('www.')) {
+                    if (! $isWildcardHost && $redirect_direction === 'non-www' && str($host)->startsWith('www.')) {
                         $labels = $labels->merge($redirect_to_non_www);
                         $middlewares->push($to_non_www_name);
                     }
-                    if ($redirect_direction === 'www' && ! str($host)->startsWith('www.')) {
+                    if (! $isWildcardHost && $redirect_direction === 'www' && ! str($host)->startsWith('www.')) {
                         $labels = $labels->merge($redirect_to_www);
                         $middlewares->push($to_www_name);
                     }
@@ -1300,10 +1308,17 @@ function fqdnLabelsForTraefik(string $uuid, Collection $domains, bool $is_force_
                 $labels->push("traefik.http.routers.{$https_label}.tls=true");
                 if (filled($certificate_resolver)) {
                     $labels->push("traefik.http.routers.{$https_label}.tls.certresolver={$certificate_resolver}");
+                    if ($isWildcardHost) {
+                        // Request one wildcard certificate instead of a certificate for the rule (DNS-01 only).
+                        $labels->push("traefik.http.routers.{$https_label}.tls.domains[0].main=".strtolower($traefikHost));
+                    }
                 }
 
                 // Set labels for http (redirect to https)
-                $labels->push("traefik.http.routers.{$http_label}.rule=Host(`{$traefikHost}`) && PathPrefix(`{$path}`)");
+                $labels->push("traefik.http.routers.{$http_label}.rule={$hostRule} && PathPrefix(`{$path}`)");
+                if ($isWildcardHost) {
+                    $labels->push("traefik.http.routers.{$http_label}.priority={$wildcardPriority}");
+                }
                 $labels->push("traefik.http.routers.{$http_label}.entryPoints=http");
                 if ($port) {
                     $labels->push("traefik.http.services.{$http_label}.loadbalancer.server.port=$port");
@@ -1324,7 +1339,10 @@ function fqdnLabelsForTraefik(string $uuid, Collection $domains, bool $is_force_
                 }
             } else {
                 // Set labels for http
-                $labels->push("traefik.http.routers.{$http_label}.rule=Host(`{$traefikHost}`) && PathPrefix(`{$path}`)");
+                $labels->push("traefik.http.routers.{$http_label}.rule={$hostRule} && PathPrefix(`{$path}`)");
+                if ($isWildcardHost) {
+                    $labels->push("traefik.http.routers.{$http_label}.priority={$wildcardPriority}");
+                }
                 $labels->push("traefik.http.routers.{$http_label}.entryPoints=http");
                 if ($port) {
                     $labels->push("traefik.http.services.{$http_label}.loadbalancer.server.port=$port");
@@ -1343,11 +1361,11 @@ function fqdnLabelsForTraefik(string $uuid, Collection $domains, bool $is_force_
                     if (str($image)->contains('ghost')) {
                         $middlewares->push("redir-ghost-{$uuid}");
                     }
-                    if ($redirect_direction === 'non-www' && str($host)->startsWith('www.')) {
+                    if (! $isWildcardHost && $redirect_direction === 'non-www' && str($host)->startsWith('www.')) {
                         $labels = $labels->merge($redirect_to_non_www);
                         $middlewares->push($to_non_www_name);
                     }
-                    if ($redirect_direction === 'www' && ! str($host)->startsWith('www.')) {
+                    if (! $isWildcardHost && $redirect_direction === 'www' && ! str($host)->startsWith('www.')) {
                         $labels = $labels->merge($redirect_to_www);
                         $middlewares->push($to_www_name);
                     }
@@ -1372,11 +1390,11 @@ function fqdnLabelsForTraefik(string $uuid, Collection $domains, bool $is_force_
                     if (str($image)->contains('ghost')) {
                         $middlewares->push("redir-ghost-{$uuid}");
                     }
-                    if ($redirect_direction === 'non-www' && str($host)->startsWith('www.')) {
+                    if (! $isWildcardHost && $redirect_direction === 'non-www' && str($host)->startsWith('www.')) {
                         $labels = $labels->merge($redirect_to_non_www);
                         $middlewares->push($to_non_www_name);
                     }
-                    if ($redirect_direction === 'www' && ! str($host)->startsWith('www.')) {
+                    if (! $isWildcardHost && $redirect_direction === 'www' && ! str($host)->startsWith('www.')) {
                         $labels = $labels->merge($redirect_to_www);
                         $middlewares->push($to_www_name);
                     }
@@ -1446,6 +1464,7 @@ function generateLabelsApplication(Application $application, ?ApplicationPreview
                             domainPortOverrides: $application->domain_port_overrides ?? [],
                             certificate_resolver: $application->destination->server->traefikCertificateResolver($application->settings?->traefik_certificate_resolver),
                             load_balancer: $loadBalancer->traefikOptions(),
+                            traefik_rule_syntax: $application->destination->server->traefikRuleSyntax(),
                         ));
                         break;
                     case ProxyTypes::CADDY->value:
@@ -1494,6 +1513,7 @@ function generateLabelsApplication(Application $application, ?ApplicationPreview
                     domainPortOverrides: $application->domain_port_overrides ?? [],
                     certificate_resolver: $application->destination->server->traefikCertificateResolver($application->settings?->traefik_certificate_resolver),
                     load_balancer: $loadBalancer->traefikOptions(),
+                    traefik_rule_syntax: $application->destination->server->traefikRuleSyntax(),
                 ));
                 $labels = $labels->merge(fqdnLabelsForCaddy(
                     network: $application->destination->network,
@@ -1549,6 +1569,7 @@ function generateLabelsApplication(Application $application, ?ApplicationPreview
                         escape_redirect_replacement_for_compose: false,
                         domainPortOverrides: $preview->domain_port_overrides ?? [],
                         certificate_resolver: $application->destination->server->traefikCertificateResolver($application->settings?->traefik_certificate_resolver),
+                        traefik_rule_syntax: $application->destination->server->traefikRuleSyntax(),
                     ));
                     break;
                 case ProxyTypes::CADDY->value:
@@ -1593,6 +1614,7 @@ function generateLabelsApplication(Application $application, ?ApplicationPreview
                 escape_redirect_replacement_for_compose: false,
                 domainPortOverrides: $preview->domain_port_overrides ?? [],
                 certificate_resolver: $application->destination->server->traefikCertificateResolver($application->settings?->traefik_certificate_resolver),
+                traefik_rule_syntax: $application->destination->server->traefikRuleSyntax(),
             ));
             $labels = $labels->merge(fqdnLabelsForCaddy(
                 network: $application->destination->network,

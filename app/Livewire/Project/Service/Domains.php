@@ -1575,7 +1575,10 @@ class Domains extends Component
         $domainString = $domainString === '' ? null : ValidationPatterns::normalizeApplicationDomains($domainString);
 
         if ($domainString) {
-            $errors = ValidationPatterns::validateApplicationDomains($domainString);
+            $errors = [
+                ...ValidationPatterns::validateApplicationDomains($domainString),
+                ...wildcardDomainErrors($this->service->server, $domainString, $app->traefik_certificate_resolver, $app->getOriginal('fqdn')),
+            ];
             if ($errors !== []) {
                 $this->dispatch('error', $errors[0]);
 

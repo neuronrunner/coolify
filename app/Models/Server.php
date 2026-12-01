@@ -1745,6 +1745,58 @@ $siteAddress {
         return filled($resolver) && $resolver !== ServerSetting::TRAEFIK_CERTIFICATE_RESOLVER_NONE ? $resolver : null;
     }
 
+    /**
+     * Rule syntax of the Traefik proxy: v2 for Traefik 2, or for Traefik 3 with core.defaultRuleSyntax=v2.
+     *
+     * @return 'v2'|'v3'
+     */
+    public function traefikRuleSyntax(): string
+    {
+        $configuration = (string) $this->proxy?->get('last_saved_proxy_configuration');
+        $version = ltrim((string) $this->detected_traefik_version, 'v');
+        if ($version === '' && preg_match('/image:\s*[\'"]?traefik:v?(\d+)/i', $configuration, $matches) === 1) {
+            $version = $matches[1];
+        }
+        if (str_starts_with($version, '2')) {
+            return 'v2';
+        }
+
+        return preg_match('/defaultRuleSyntax[=:]\s*[\'"]?v2\b/i', $configuration) === 1 ? 'v2' : 'v3';
+    }
+
+    /**
+     * True when the saved proxy configuration defines the resolver with the ACME DNS-01 challenge.
+     * Only a DNS-01 resolver can issue a wildcard certificate.
+     */
+    public function traefikResolverUsesDnsChallenge(string $resolver): bool
+    {
+        $configuration = (string) $this->proxy?->get('last_saved_proxy_configuration');
+
+        return preg_match('/certificatesresolvers\.'.preg_quote($resolver, '/').'\.acme\.dnschallenge/i', $configuration) === 1;
+    }
+
+    /**
+     * Why this server cannot serve a wildcard domain, or null when it can.
+     * An HTTPS wildcard domain needs Traefik and either a DNS-01 certificate resolver or no resolver (own certificates).
+     */
+    public function wildcardDomainUnsupportedReason(?string $resourceCertificateResolver = null, bool $requiresCertificate = true): ?string
+    {
+        if ($this->proxyType() !== ProxyTypes::TRAEFIK->value) {
+            return 'Wildcard domains are only supported with the Traefik proxy.';
+        }
+
+        if (! $requiresCertificate) {
+            return null;
+        }
+
+        $resolver = $this->traefikCertificateResolver($resourceCertificateResolver);
+        if ($resolver === null || $this->traefikResolverUsesDnsChallenge($resolver)) {
+            return null;
+        }
+
+        return "A wildcard certificate needs the DNS-01 challenge, but the certificate resolver '{$resolver}' does not use it. Add a resolver with dnsChallenge to the proxy configuration and select it as the certificate resolver, or select none and load your own wildcard certificate.";
+    }
+
     public function isTrafficAnalyticsEnabled(): bool
     {
         return (bool) data_get($this, 'settings.is_traffic_analytics_enabled', false);

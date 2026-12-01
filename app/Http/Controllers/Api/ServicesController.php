@@ -191,6 +191,7 @@ class ServicesController extends Controller
         $urls = collect(ValidationPatterns::applicationDomainList(
             ValidationPatterns::normalizeApplicationDomains($urls->implode(','))
         ));
+        $errors = [...$errors, ...wildcardDomainErrors($service->server, $urls, storedDomains: $service->applications()->pluck('fqdn')->filter()->implode(','))];
 
         $duplicates = $urls->duplicates()->unique()->values();
         if ($duplicates->isNotEmpty() && ! $forceDomainOverride) {

@@ -919,6 +919,19 @@ class General extends Component
 
             $this->validate();
 
+            $wildcardErrors = wildcardDomainErrors(
+                $this->application->destination?->server,
+                collect([$this->fqdn])->merge(collect($this->parsedServiceDomains ?? [])->pluck('domain'))->filter()->implode(','),
+                $this->application->settings?->traefik_certificate_resolver,
+                applicationDomainEntries($this->application)->pluck('domain'),
+            );
+            if ($wildcardErrors !== []) {
+                $this->addError('fqdn', $wildcardErrors[0]);
+                $showToaster && $this->dispatch('error', $wildcardErrors[0]);
+
+                return;
+            }
+
             $oldPortsExposes = $this->application->ports_exposes;
             $oldCustomNetworkAliases = $this->application->custom_network_aliases;
             $oldIsContainerLabelEscapeEnabled = $this->application->settings->is_container_label_escape_enabled;

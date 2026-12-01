@@ -2,6 +2,7 @@
 
 use App\Models\Application;
 use App\Models\EnvironmentVariable;
+use App\Models\Server;
 use App\Models\Service;
 use App\Models\ServiceApplication;
 use App\Models\ServiceDatabase;
@@ -52,6 +53,15 @@ function isValidDomainUrl(string $url): bool
         $urlToValidate .= '@';
     }
 
+    if (isWildcardDomainHost($host)) {
+        $baseDomain = substr($host, 2);
+        // The wildcard is the full leftmost label of a domain with at least two more labels: *.example.com.
+        if (str_contains($baseDomain, '*') || ! str_contains($baseDomain, '.') || filter_var($baseDomain, FILTER_VALIDATE_IP) !== false) {
+            return false;
+        }
+        $host = 'wildcard.'.$baseDomain;
+    }
+
     $urlToValidate .= str_replace('_', '-', $host);
 
     if (isset($components['port'])) {
@@ -71,6 +81,74 @@ function isValidDomainUrl(string $url): bool
     }
 
     return filter_var($urlToValidate, FILTER_VALIDATE_URL) !== false;
+}
+
+/**
+ * True for a host whose leftmost label is a wildcard (*.example.com).
+ */
+function isWildcardDomainHost(string $host): bool
+{
+    return str_starts_with($host, '*.');
+}
+
+/**
+ * True when the URL has a wildcard host (https://*.example.com).
+ */
+function isWildcardDomainUrl(string $url): bool
+{
+    $host = parse_url(trim($url), PHP_URL_HOST);
+
+    return is_string($host) && isWildcardDomainHost($host);
+}
+
+/**
+ * Traefik host matcher. A wildcard host matches exactly one subdomain label and never the apex domain.
+ * The base domain is escaped, so it is never used as regular expression input.
+ *
+ * @param  'v2'|'v3'  $ruleSyntax
+ */
+function traefikHostRule(string $host, string $ruleSyntax = 'v3'): string
+{
+    if (! isWildcardDomainHost($host)) {
+        return "Host(`{$host}`)";
+    }
+
+    $baseDomain = strtolower(substr($host, 2));
+    if ($ruleSyntax === 'v2') {
+        // Traefik v2 quotes the text outside of the {name:regex} template.
+        return "HostRegexp(`{subdomain:[a-zA-Z0-9-]+}.{$baseDomain}`)";
+    }
+
+    return 'HostRegexp(`^[a-zA-Z0-9-]+\\.'.preg_quote($baseDomain).'$`)';
+}
+
+/**
+ * Why the server cannot serve the wildcard domains in the list, one message for each wildcard domain.
+ * Wildcard domains that are already stored ($storedDomains) are not checked, so older installs can still save other fields.
+ *
+ * @param  iterable<int, string>|string|null  $domains
+ * @param  iterable<int, string>|string|null  $storedDomains
+ * @return array<int, string>
+ */
+function wildcardDomainErrors(?Server $server, iterable|string|null $domains, ?string $resourceCertificateResolver = null, iterable|string|null $storedDomains = null): array
+{
+    $toList = fn (iterable|string|null $list) => (is_iterable($list) ? collect($list) : collect(explode(',', (string) $list)))
+        ->map(fn ($domain) => trim((string) $domain))
+        ->filter();
+    $normalize = fn (string $domain) => strtolower(rtrim($domain, '/'));
+    $stored = $toList($storedDomains)->map($normalize);
+
+    return $toList($domains)
+        ->filter(fn (string $domain) => isWildcardDomainUrl($domain))
+        ->reject(fn (string $domain) => $stored->contains($normalize($domain)))
+        ->unique()
+        ->map(function (string $domain) use ($server, $resourceCertificateResolver): ?string {
+            $requiresCertificate = strtolower((string) parse_url($domain, PHP_URL_SCHEME)) === 'https';
+            $reason = $server?->wildcardDomainUnsupportedReason($resourceCertificateResolver, $requiresCertificate)
+                ?? ($server ? null : 'Wildcard domains need a server with the Traefik proxy.');
+
+            return $reason === null ? null : "Domain {$domain}: {$reason}";
+        })->filter()->values()->all();
 }
 
 function domainConflictKey(string $domain): string

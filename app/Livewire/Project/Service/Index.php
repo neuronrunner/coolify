@@ -650,6 +650,13 @@ class Index extends Component
             $this->validateCertificateResolver();
 
             $this->fqdn = ValidationPatterns::normalizeApplicationDomains($this->fqdn);
+            $wildcardErrors = wildcardDomainErrors($this->service?->server, $this->fqdn, $persistedApplication->traefik_certificate_resolver, $previousFqdn);
+            if ($wildcardErrors !== []) {
+                $this->addError('fqdn', $wildcardErrors[0]);
+                $this->dispatch('error', $wildcardErrors[0]);
+
+                return;
+            }
             $warning = sslipDomainWarning($this->fqdn);
             if ($warning) {
                 $this->dispatch('warning', __('warning.sslipdomain'));

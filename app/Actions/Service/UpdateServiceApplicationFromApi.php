@@ -32,6 +32,15 @@ class UpdateServiceApplicationFromApi
                 $forceDomainOverride
             );
 
+            if (count($parsed['errors']) === 0) {
+                $parsed['errors'] = wildcardDomainErrors(
+                    $serviceApplication->service?->server,
+                    $parsed['normalized'],
+                    $serviceApplication->traefik_certificate_resolver,
+                    $serviceApplication->fqdn,
+                );
+            }
+
             if (count($parsed['errors']) > 0) {
                 return response()->json([
                     'message' => 'Validation failed.',

@@ -526,7 +526,7 @@ it('applies UI domain validation to service API updates', function (string $targ
 
     expect($ctx->serviceApplication->fresh()->fqdn)->toBe('https://original.example.com');
 })->with(['application', 'service'])->with([
-    'wildcard' => 'https://*.example.com',
+    'partial wildcard label' => 'https://foo*.example.com',
     'too long' => 'https://example.com/'.str_repeat('a', 2048),
 ]);
 

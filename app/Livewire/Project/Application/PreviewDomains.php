@@ -576,7 +576,20 @@ class PreviewDomains extends Component
             return null;
         }
 
-        return ValidationPatterns::normalizeApplicationDomains($domain);
+        $normalized = ValidationPatterns::normalizeApplicationDomains($domain);
+        $application = $this->preview->application;
+        $storedDomains = collect([$this->preview->fqdn])
+            ->merge(collect(json_decode((string) $this->preview->docker_compose_domains, true) ?: [])->pluck('domain'))
+            ->filter()
+            ->implode(',');
+        $wildcardErrors = wildcardDomainErrors($application->destination?->server, $normalized, $application->settings?->traefik_certificate_resolver, $storedDomains);
+        if ($wildcardErrors !== []) {
+            $this->addError($errorKey, $wildcardErrors[0]);
+
+            return null;
+        }
+
+        return $normalized;
     }
 
     private function makeRow(string $url, ?string $service, array $statuses = []): array

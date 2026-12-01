@@ -115,7 +115,7 @@ test('can update general settings when the application has a wildcard domain', f
         'is_http_basic_auth_enabled' => false,
         'redirect' => 'no',
     ]);
-    // Legacy wildcard domains can no longer be entered (the model normalizes them away on save),
+    // A legacy wildcard domain on a server without wildcard support (no DNS-01 resolver) must not block saving,
     // so seed the stored value directly, as it exists on older installs.
     Application::query()->whereKey($application->id)->update(['fqdn' => 'https://example.com,https://*.example.com']);
     $application->refresh();

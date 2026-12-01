@@ -2120,6 +2120,8 @@ class ApplicationsController extends Controller
                     $errors[] = 'The current request contains conflicting URLs: '.implode(', ', $duplicates->toArray()).' Use force_domain_override=true to proceed.';
                 }
 
+                $errors = [...$errors, ...$this->wildcardDomainErrorsForRequest($request, $server, $urls)];
+
                 if (count($errors) > 0) {
                     return response()->json([
                         'message' => 'Validation failed.',
@@ -2382,6 +2384,8 @@ class ApplicationsController extends Controller
                     $errors[] = 'The current request contains conflicting URLs: '.implode(', ', $duplicates->toArray()).' Use force_domain_override=true to proceed. ';
                 }
 
+                $errors = [...$errors, ...$this->wildcardDomainErrorsForRequest($request, $server, $urls)];
+
                 if (count($errors) > 0) {
                     return response()->json([
                         'message' => 'Validation failed.',
@@ -2619,6 +2623,8 @@ class ApplicationsController extends Controller
                 if ($duplicates->isNotEmpty() && ! $forceDomainOverride) {
                     $errors[] = 'The current request contains conflicting URLs: '.implode(', ', $duplicates->toArray()).' Use force_domain_override=true to proceed.';
                 }
+
+                $errors = [...$errors, ...$this->wildcardDomainErrorsForRequest($request, $server, $urls)];
 
                 if (count($errors) > 0) {
                     return response()->json([
@@ -4364,6 +4370,8 @@ class ApplicationsController extends Controller
                 $errors[] = 'The current request contains conflicting URLs: '.implode(', ', $duplicates->toArray()).' Use force_domain_override=true to proceed.';
             }
 
+            $errors = [...$errors, ...$this->wildcardDomainErrorsForRequest($request, $server, $urls)];
+
             if (count($errors) > 0) {
                 return response()->json([
                     'message' => 'Validation failed.',
@@ -5828,6 +5836,28 @@ class ApplicationsController extends Controller
         }
     }
 
+    /**
+     * Wildcard domain errors for the server of the request. On an update, the wildcard domains that the application
+     * already has are not checked, and its certificate resolver override is used.
+     *
+     * @param  Collection<int, string>  $urls
+     * @return array<int, string>
+     */
+    private function wildcardDomainErrorsForRequest(Request $request, Server $server, Collection $urls): array
+    {
+        $uuid = $request->route('uuid');
+        $application = $uuid
+            ? Application::ownedByCurrentTeamAPI(getTeamIdFromToken())->where('uuid', $uuid)->first()
+            : null;
+
+        return wildcardDomainErrors(
+            $server,
+            $urls,
+            $application?->settings?->traefik_certificate_resolver,
+            $application ? applicationDomainEntries($application)->pluck('domain') : null,
+        );
+    }
+
     private function validateDataApplications(Request $request, Server $server)
     {
         $teamId = getTeamIdFromToken();
@@ -5895,6 +5925,13 @@ class ApplicationsController extends Controller
             $normalizedDomains = ValidationPatterns::normalizeApplicationDomains($request->domains);
             $request->offsetSet('domains', $normalizedDomains);
             $urls = collect(ValidationPatterns::applicationDomainList($normalizedDomains));
+            $wildcardErrors = $this->wildcardDomainErrorsForRequest($request, $server, $urls);
+            if ($wildcardErrors !== []) {
+                return response()->json([
+                    'message' => 'Validation failed.',
+                    'errors' => ['domains' => $wildcardErrors],
+                ], 422);
+            }
             // Check for domain conflicts
             $result = checkIfDomainIsAlreadyUsedViaAPI($urls, $teamId, $uuid);
             if (isset($result['error'])) {
